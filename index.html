@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<link rel="manifest" href="manifest.json" />
+<meta name="theme-color" content="#fffaf3" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="おこづかい帳" />
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<title>おこづかい帳</title>
+
+<!--
+  ============================================================
+  おこづかい帳（単一ファイル版）
+  ------------------------------------------------------------
+  構成:
+    1. 今の所持金（残高） … 取引データから自動計算して一番上に大きく表示
+    2. 記録フォーム＋履歴 … 日付・項目・金額（ふえた／へった）を追加・削除
+    3. 目標ページ … 「目標のページへ」ボタンで画面が切り替わる別ページ。
+       欲しいものと金額を登録し、所持金との進み具合をバーで表示。「もどる」で元のページへ。
+
+  データはすべてページ下部のスクリプト内の配列（transactions / goals）で管理しています。
+  独立したアプリにする場合は、その配列の読み書き部分を
+  データベースやファイル保存に差し替えれば、そのまま使えます。
+  ============================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;500;700;800&display=swap" rel="stylesheet" />
+
+<style>
+  :root {
+    --bg: #fffaf3;
+    --surface: #ffffff;
+    --surface-soft: #fff3e6;
+    --ink: #33302b;
+    --muted: #8a8175;
+    --line: #f1e3d3;
+    --accent: #ff6b4a;
+    --accent-deep: #e8502f;
+    --accent-soft: #ffe9e1;
+    --in: #159a68;
+    --in-soft: #e2f5ec;
+    --out: #e8502f;
+    --out-soft: #ffe9e1;
+    --gold: #f5a623;
+    --shadow: 0 10px 30px rgba(232, 80, 47, 0.10);
+    --radius: 20px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1e1a17;
+      --surface: #2b2622;
+      --surface-soft: #352e28;
+      --ink: #f5efe8;
+      --muted: #b3a89c;
+      --line: #453c34;
+      --accent: #ff7d5f;
+      --accent-deep: #ff9a82;
+      --accent-soft: #453028;
+      --in: #3ecf92;
+      --in-soft: #22392e;
+      --out: #ff8a70;
+      --out-soft: #453028;
+      --gold: #ffc44d;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", "Hiragino Sans", sans-serif;
+    line-height: 1.6;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  .wrap {
+    max-width: 660px;
+    margin: 0 auto;
+    padding: 20px 16px 56px;
+  }
+
+  /* ---------- 1. 所持金 ---------- */
+  .balance-card {
+    background: var(--accent);
+    color: #fff;
+    border-radius: 28px;
+    padding: 28px 24px 22px;
+    box-shadow: var(--shadow);
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+  }
+  .balance-card::before,
+  .balance-card::after {
+    content: "";
+    position: absolute;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .balance-card::before { width: 150px; height: 150px; top: -70px; right: -40px; }
+  .balance-card::after { width: 90px; height: 90px; bottom: -45px; left: -20px; }
+  .balance-label {
+    position: relative;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    opacity: 0.95;
+  }
+  .balance-amount {
+    position: relative;
+    font-size: clamp(52px, 14vw, 76px);
+    font-weight: 800;
+    line-height: 1.15;
+    margin: 2px 0 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .balance-amount .yen { font-size: 0.45em; font-weight: 700; margin-left: 2px; }
+  .balance-sub {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .balance-chip {
+    background: rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 13.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------- ページ切り替え ---------- */
+  [hidden] { display: none !important; }
+  .nav-btn {
+    width: 100%;
+    min-height: 56px;
+    margin-top: 16px;
+    border: 2px solid var(--gold);
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 17px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .nav-btn:active { background: var(--surface-soft); }
+  .nav-btn:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+  .back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 18px;
+    border: 2px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 800;
+    font-size: 14.5px;
+  }
+  .back-btn:active { background: var(--surface-soft); }
+  .back-btn:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+
+  /* ---------- 共通 ---------- */
+  section { margin-top: 34px; }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px 10px;
+    flex-wrap: wrap;
+    margin: 0 4px 12px;
+  }
+  .section-head h2 { white-space: nowrap; }
+  .section-head h2 {
+    font-size: 20px;
+    font-weight: 800;
+    margin: 0;
+  }
+  .section-head p { margin: 0; font-size: 13px; color: var(--muted); font-weight: 500; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px;
+  }
+
+  label.field-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--muted);
+    margin: 0 0 6px 2px;
+  }
+  .field { margin-bottom: 14px; min-width: 0; }
+  .field:last-child { margin-bottom: 0; }
+  input[type="text"], input[type="number"], input[type="date"] {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    border: 2px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    padding: 10px 14px;
+    font-size: 16px;
+    font-weight: 500;
+  }
+  /* 日付入力はブラウザ標準の見た目が横幅を押し広げてはみ出すため、リセットして他の入力欄と揃える */
+  input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    text-align: left;
+  }
+  input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+  input[type="date"]::-webkit-calendar-picker-indicator { margin-left: auto; }
+  input:focus-visible { outline: 3px solid var(--accent-soft); border-color: var(--accent); }
+  .row-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  @media (max-width: 480px) { .row-2 { grid-template-columns: 1fr; } }
+
+  /* ふえた／へった の切り替え（ボタン式） */
+  .type-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .type-toggle button {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 48px;
+    border: 2px solid var(--line);
+    border-radius: 12px;
+    font-weight: 800;
+    font-size: 15.5px;
+    background: var(--surface);
+    color: var(--ink);
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .type-toggle button:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+  .type-toggle button.in-btn[aria-pressed="true"] { background: var(--in-soft); border-color: var(--in); color: var(--in); }
+  .type-toggle button.out-btn[aria-pressed="true"] { background: var(--out-soft); border-color: var(--out); color: var(--out); }
+
+  .add-btn {
+    width: 100%;
+    min-height: 52px;
+    border: none;
+    border-radius: 14px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 16.5px;
+    font-weight: 800;
+    margin-top: 16px;
+  }
+  .add-btn:active { background: var(--accent-deep); }
+  .form-error {
+    display: none;
+    margin: 12px 2px 0;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--out);
+  }
+  .form-error.show { display: block; }
+
+  /* ---------- 履歴リスト ---------- */
+  .history-list { list-style: none; margin: 14px 0 0; padding: 0; }
+  .history-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 4px;
+    border-bottom: 1px dashed var(--line);
+  }
+  .history-item:last-child { border-bottom: none; }
+  .history-main { flex: 1; min-width: 0; }
+  .history-item-name { font-weight: 700; font-size: 15.5px; overflow-wrap: anywhere; }
+  .history-date { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+  .history-amount {
+    font-weight: 800;
+    font-size: 17px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .history-amount.is-in { color: var(--in); }
+  .history-amount.is-out { color: var(--out); }
+  .delete-btn {
+    flex: none;
+    width: 40px; height: 40px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
+  }
+  .delete-btn:active { background: var(--out-soft); color: var(--out); }
+  .empty-note {
+    text-align: center;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
+    padding: 22px 10px 8px;
+    margin: 0;
+  }
+  .empty-note .big { font-size: 30px; display: block; margin-bottom: 4px; }
+
+  /* ---------- 目標 ---------- */
+  .goal-list { display: grid; gap: 12px; margin-top: 14px; }
+  .goal-item {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+  }
+  .goal-top { display: flex; align-items: flex-start; gap: 10px; }
+  .goal-name { flex: 1; min-width: 0; font-weight: 800; font-size: 16.5px; overflow-wrap: anywhere; }
+  .goal-target { font-size: 13px; color: var(--muted); font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .goal-bar {
+    height: 14px;
+    border-radius: 999px;
+    background: var(--surface-soft);
+    overflow: hidden;
+    margin: 12px 0 8px;
+  }
+  .goal-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--gold);
+    transition: width 0.4s ease;
+  }
+  .goal-item.done .goal-bar-fill { background: var(--in); }
+  .goal-meta {
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-size: 13px; font-weight: 700; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .goal-meta .rest { color: var(--ink); }
+  .goal-item.done .goal-meta .rest { color: var(--in); }
+  .achieved-badge {
+    display: none;
+    background: var(--in-soft);
+    color: var(--in);
+    font-size: 12.5px;
+    font-weight: 800;
+    border-radius: 999px;
+    padding: 3px 10px;
+    white-space: nowrap;
+  }
+  .goal-item.done .achieved-badge { display: inline-block; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .goal-bar-fill { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== メインページ ===== -->
+  <div id="mainView">
+
+  <!-- ===== 1. 今の所持金 ===== -->
+  <div class="balance-card" aria-live="polite">
+    <div class="balance-label">今の所持金</div>
+    <div class="balance-amount"><span id="balanceAmount">0</span><span class="yen">円</span></div>
+    <div class="balance-sub">
+      <span class="balance-chip">これまでにもらった額は　<span id="totalIn">0</span>円</span>
+      <span class="balance-chip">これまでに使った額は　<span id="totalOut">0</span>円</span>
+    </div>
+  </div>
+
+  <!-- 目標ページへのボタン -->
+  <button type="button" class="nav-btn" id="toGoalBtn"><span aria-hidden="true">⭐</span>目標のページへ<span aria-hidden="true">→</span></button>
+
+  <!-- ===== 2. 記録 ===== -->
+  <section aria-labelledby="recordHeading">
+    <div class="section-head">
+      <h2 id="recordHeading">記録をつける</h2>
+      <p>もらったとき・つかったときに書いてね</p>
+    </div>
+
+    <form class="card" id="recordForm" novalidate>
+      <div class="row-2">
+        <div class="field">
+          <label class="field-label" for="txDate">日付</label>
+          <input type="date" id="txDate" required />
+        </div>
+        <div class="field">
+          <label class="field-label" for="txAmount">金額（円）</label>
+          <input type="number" id="txAmount" inputmode="numeric" min="1" step="1" placeholder="500" required />
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="txName">項目（なにのお金？）</label>
+        <input type="text" id="txName" placeholder="例：おとしだま、シール、おかし" maxlength="40" required />
+      </div>
+
+      <div class="field">
+        <span class="field-label" id="txTypeLabel">ふえた？ へった？</span>
+        <div class="type-toggle" role="group" aria-labelledby="txTypeLabel">
+          <button type="button" class="in-btn" id="typeInBtn" aria-pressed="true">＋ ふえた</button>
+          <button type="button" class="out-btn" id="typeOutBtn" aria-pressed="false">− へった</button>
+        </div>
+      </div>
+
+      <p class="form-error" id="recordError"></p>
+      <button type="submit" class="add-btn">記録する</button>
+    </form>
+
+    <div class="card" style="margin-top:14px;">
+      <div class="section-head" style="margin:0 0 2px;">
+        <h2 style="font-size:17px;">これまでの記録</h2>
+      </div>
+      <p class="empty-note" id="historyEmpty"><span class="big" aria-hidden="true">🐷</span>まだ記録がないよ。<br />最初のおこづかいを記録してみよう。</p>
+      <ul class="history-list" id="historyList"></ul>
+    </div>
+  </section>
+
+  </div><!-- /mainView -->
+
+  <!-- ===== 目標ページ ===== -->
+  <div id="goalView" hidden>
+    <button type="button" class="back-btn" id="toMainBtn"><span aria-hidden="true">←</span>もどる</button>
+
+  <!-- ===== 3. 目標 ===== -->
+  <section aria-labelledby="goalHeading" style="margin-top:20px;">
+    <div class="section-head">
+      <h2 id="goalHeading">目標</h2>
+      <p>ほしいものを決めて、ためよう</p>
+    </div>
+
+    <form class="card" id="goalForm" novalidate>
+      <div class="field">
+        <label class="field-label" for="goalName">ほしいもの</label>
+        <input type="text" id="goalName" placeholder="例：ゲーム、本、ぬいぐるみ" maxlength="40" required />
+      </div>
+      <div class="field">
+        <label class="field-label" for="goalAmount">目標の金額（円）</label>
+        <input type="number" id="goalAmount" inputmode="numeric" min="1" step="1" placeholder="3000" required />
+      </div>
+      <p class="form-error" id="goalError"></p>
+      <button type="submit" class="add-btn">目標を追加する</button>
+    </form>
+
+    <p class="empty-note" id="goalEmpty" style="padding-top:26px;"><span class="big" aria-hidden="true">⭐</span>目標はまだないよ。<br />ほしいものを書いてみよう。</p>
+    <div class="goal-list" id="goalList"></div>
+  </section>
+
+  </div><!-- /goalView -->
+
+</div>
+
+<script>
+  "use strict";
+
+  /* ==========================================================
+     データ
+     transactions: 記録の配列 { id, date: "YYYY-MM-DD", name, type: "in"|"out", amount }
+     goals:        目標の配列 { id, name, target }
+     ========================================================== */
+  var transactions = [];
+  var goals = [];
+  var nextId = 1;
+
+  /* ---------- 端末への保存（localStorage） ---------- */
+  var STORE_KEY = "okodukai-v1";
+  function loadData() {
+    try {
+      var raw = window.localStorage.getItem(STORE_KEY);
+      if (!raw) return;
+      var d = JSON.parse(raw);
+      if (Array.isArray(d.transactions)) transactions = d.transactions;
+      if (Array.isArray(d.goals)) goals = d.goals;
+      var maxId = 0;
+      transactions.concat(goals).forEach(function (x) { if (x && x.id > maxId) maxId = x.id; });
+      nextId = Math.max(Number(d.nextId) || 1, maxId + 1);
+    } catch (e) {}
+  }
+  function saveData() {
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify({ transactions: transactions, goals: goals, nextId: nextId }));
+    } catch (e) {}
+  }
+  loadData();
+
+  /* ---------- 便利な関数 ---------- */
+  function yen(n) { return n.toLocaleString("ja-JP"); }
+
+  function todayString() {
+    var d = new Date();
+    var m = String(d.getMonth() + 1).padStart(2, "0");
+    var day = String(d.getDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+
+  function formatDate(iso) {
+    if (!iso) return "";
+    var parts = iso.split("-");
+    if (parts.length !== 3) return iso;
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    var week = ["日", "月", "火", "水", "木", "金", "土"][d.getDay()];
+    return Number(parts[1]) + "月" + Number(parts[2]) + "日（" + week + "）";
+  }
+
+  function calcBalance() {
+    var sum = 0;
+    transactions.forEach(function (t) {
+      sum += (t.type === "in" ? t.amount : -t.amount);
+    });
+    return sum;
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  /* ---------- 描画 ---------- */
+  var balanceAmountEl = document.getElementById("balanceAmount");
+  var totalInEl = document.getElementById("totalIn");
+  var totalOutEl = document.getElementById("totalOut");
+  var historyListEl = document.getElementById("historyList");
+  var historyEmptyEl = document.getElementById("historyEmpty");
+  var goalListEl = document.getElementById("goalList");
+  var goalEmptyEl = document.getElementById("goalEmpty");
+
+  function render() {
+    /* 所持金と合計 */
+    var totalIn = 0, totalOut = 0;
+    transactions.forEach(function (t) {
+      if (t.type === "in") totalIn += t.amount; else totalOut += t.amount;
+    });
+    var balance = totalIn - totalOut;
+    balanceAmountEl.textContent = yen(balance);
+    totalInEl.textContent = yen(totalIn);
+    totalOutEl.textContent = yen(totalOut);
+
+    /* 履歴（新しい日付順、同日は新しい記録順） */
+    var sorted = transactions.slice().sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      return b.id - a.id;
+    });
+    historyEmptyEl.style.display = sorted.length ? "none" : "block";
+    historyListEl.innerHTML = sorted.map(function (t) {
+      var sign = t.type === "in" ? "＋" : "−";
+      var cls = t.type === "in" ? "is-in" : "is-out";
+      return (
+        '<li class="history-item">' +
+          '<div class="history-main">' +
+            '<div class="history-item-name">' + escapeHtml(t.name) + "</div>" +
+            '<div class="history-date">' + formatDate(t.date) + "</div>" +
+          "</div>" +
+          '<div class="history-amount ' + cls + '">' + sign + yen(t.amount) + "円</div>" +
+          '<button type="button" class="delete-btn" data-delete-tx="' + t.id + '" aria-label="この記録を消す">✕</button>' +
+        "</li>"
+      );
+    }).join("");
+
+    /* 目標（進み具合は現在の所持金から計算） */
+    goalEmptyEl.style.display = goals.length ? "none" : "block";
+    goalListEl.innerHTML = goals.map(function (g) {
+      var pct = g.target > 0 ? Math.min(100, Math.max(0, Math.floor((balance / g.target) * 100))) : 0;
+      var rest = g.target - balance;
+      var done = rest <= 0;
+      var restText = done ? "目標たっせい！" : "あと " + yen(rest) + "円";
+      return (
+        '<div class="goal-item' + (done ? " done" : "") + '">' +
+          '<div class="goal-top">' +
+            '<div class="goal-name">' + escapeHtml(g.name) + "</div>" +
+            '<span class="achieved-badge">🎉 たっせい</span>' +
+            '<div class="goal-target">' + yen(g.target) + "円</div>" +
+            '<button type="button" class="delete-btn" data-delete-goal="' + g.id + '" aria-label="この目標を消す">✕</button>' +
+          "</div>" +
+          '<div class="goal-bar"><div class="goal-bar-fill" style="width:' + pct + '%"></div></div>' +
+          '<div class="goal-meta"><span class="rest">' + restText + '</span><span>' + pct + "%</span></div>" +
+        "</div>"
+      );
+    }).join("");
+    saveData();
+  }
+
+  /* ---------- 記録の追加 ---------- */
+  var recordForm = document.getElementById("recordForm");
+  var txDate = document.getElementById("txDate");
+  var txName = document.getElementById("txName");
+  var txAmount = document.getElementById("txAmount");
+  var recordError = document.getElementById("recordError");
+  txDate.value = todayString();
+
+  /* ふえた／へった の選択状態（初期値は「ふえた」） */
+  var currentType = "in";
+  var typeInBtn = document.getElementById("typeInBtn");
+  var typeOutBtn = document.getElementById("typeOutBtn");
+  function setType(t) {
+    currentType = t;
+    typeInBtn.setAttribute("aria-pressed", t === "in" ? "true" : "false");
+    typeOutBtn.setAttribute("aria-pressed", t === "out" ? "true" : "false");
+  }
+  typeInBtn.addEventListener("click", function () { setType("in"); });
+  typeOutBtn.addEventListener("click", function () { setType("out"); });
+
+  function showError(el, msg) {
+    el.textContent = msg;
+    el.classList.add("show");
+  }
+  function hideError(el) {
+    el.textContent = "";
+    el.classList.remove("show");
+  }
+
+  recordForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var name = txName.value.trim();
+    var amount = parseInt(txAmount.value, 10);
+    var type = currentType;
+
+    if (!txDate.value) { showError(recordError, "日付を選んでね。"); return; }
+    if (!name) { showError(recordError, "項目（なにのお金か）を書いてね。"); txName.focus(); return; }
+    if (!amount || amount < 1) { showError(recordError, "金額は1円以上で入れてね。"); txAmount.focus(); return; }
+    hideError(recordError);
+
+    transactions.push({ id: nextId++, date: txDate.value, name: name, type: type, amount: amount });
+    txName.value = "";
+    txAmount.value = "";
+    render();
+    txName.focus();
+  });
+
+  /* ---------- 目標の追加 ---------- */
+  var goalForm = document.getElementById("goalForm");
+  var goalName = document.getElementById("goalName");
+  var goalAmount = document.getElementById("goalAmount");
+  var goalError = document.getElementById("goalError");
+
+  goalForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var name = goalName.value.trim();
+    var target = parseInt(goalAmount.value, 10);
+
+    if (!name) { showError(goalError, "ほしいものを書いてね。"); goalName.focus(); return; }
+    if (!target || target < 1) { showError(goalError, "目標の金額は1円以上で入れてね。"); goalAmount.focus(); return; }
+    hideError(goalError);
+
+    goals.push({ id: nextId++, name: name, target: target });
+    goalName.value = "";
+    goalAmount.value = "";
+    render();
+    goalName.focus();
+  });
+
+  /* ---------- ページ切り替え（メイン ⇄ 目標） ---------- */
+  var mainView = document.getElementById("mainView");
+  var goalView = document.getElementById("goalView");
+  var toGoalBtn = document.getElementById("toGoalBtn");
+  var toMainBtn = document.getElementById("toMainBtn");
+
+  toGoalBtn.addEventListener("click", function () {
+    mainView.hidden = true;
+    goalView.hidden = false;
+    window.scrollTo(0, 0);
+    toMainBtn.focus();
+  });
+  toMainBtn.addEventListener("click", function () {
+    goalView.hidden = true;
+    mainView.hidden = false;
+    window.scrollTo(0, 0);
+    toGoalBtn.focus();
+  });
+
+  /* ---------- 削除（記録・目標共通：イベント委譲） ---------- */
+  document.addEventListener("click", function (e) {
+    var txBtn = e.target.closest("[data-delete-tx]");
+    if (txBtn) {
+      var txId = Number(txBtn.getAttribute("data-delete-tx"));
+      transactions = transactions.filter(function (t) { return t.id !== txId; });
+      render();
+      return;
+    }
+    var goalBtn = e.target.closest("[data-delete-goal]");
+    if (goalBtn) {
+      var goalId = Number(goalBtn.getAttribute("data-delete-goal"));
+      goals = goals.filter(function (g) { return g.id !== goalId; });
+      render();
+    }
+  });
+
+  render();
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").catch(function () {});
+    });
+  }
+</script>
+</body>
+</html>
